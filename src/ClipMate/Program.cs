@@ -51,7 +51,7 @@ internal static class Program
 
         var menu = new ContextMenuStrip();
         var showItem = new ToolStripMenuItem("显示主窗口");
-        showItem.Click += (_, _) => { mainForm.Show(); mainForm.WindowState = FormWindowState.Normal; mainForm.Activate(); };
+        showItem.Click += (_, _) => { mainForm.Show(); mainForm.WindowState = FormWindowState.Normal; mainForm.Activate(); mainForm.FocusSearch(); };
         var settingsItem = new ToolStripMenuItem("设置");
         settingsItem.Click += (_, _) => mainForm.ShowSettings();
         var cleanupItem = new ToolStripMenuItem("立即清理");
@@ -95,7 +95,7 @@ internal static class Program
         menu.Items.Add(exitItem);
 
         tray.ContextMenuStrip = menu;
-        tray.DoubleClick += (_, _) => { mainForm.Show(); mainForm.WindowState = FormWindowState.Normal; mainForm.Activate(); };
+        tray.DoubleClick += (_, _) => { mainForm.Show(); mainForm.WindowState = FormWindowState.Normal; mainForm.Activate(); mainForm.FocusSearch(); };
 
         mainForm.AttachTray(tray, settingsItem);
 

@@ -146,7 +146,10 @@ public sealed class Storage : IDisposable
 
     // ---------- 查询 ----------
 
-    public IReadOnlyList<ClipEntry> GetEntries(long groupId = -1, string? filter = null, int limit = 200)
+    /// <param name="groupId">分组 ID；-1 = 未分组，-2 = 全部（含所有分组与未分组）。</param>
+    /// <param name="filter">搜索关键词；多个关键词用空白分隔（AND 语义），各关键词在正文或预览中做大小写不敏感的子串匹配。</param>
+    /// <param name="limit">最大返回条数，默认不限（避免列表悄悄只显示前 200 条）。</param>
+    public IReadOnlyList<ClipEntry> GetEntries(long groupId = -1, string? filter = null, int limit = int.MaxValue)
     {
         var list = new List<ClipEntry>();
         var sql = "SELECT id, created_at, group_id, pinned, kind, preview, content, size_bytes FROM clips";
@@ -158,11 +161,13 @@ public sealed class Storage : IDisposable
             conds.Add("group_id = $g");
             args.Add(new SqliteParameter("$g", groupId));
         }
-        if (!string.IsNullOrWhiteSpace(filter))
+        var keywords = SearchTextHelper.SplitKeywords(filter);
+        for (int i = 0; i < keywords.Length; i++)
         {
-            conds.Add("(content LIKE $f ESCAPE '\\' OR preview LIKE $f ESCAPE '\\')");
-            var like = "%" + filter.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            args.Add(new SqliteParameter("$f", like));
+            // SQLite LIKE 默认对 ASCII 大小写不敏感、中文按子串匹配；% _ \ 已做转义
+            conds.Add($"(content LIKE $f{i} ESCAPE '\\' OR preview LIKE $f{i} ESCAPE '\\')");
+            var like = "%" + SearchTextHelper.EscapeLike(keywords[i]) + "%";
+            args.Add(new SqliteParameter($"$f{i}", like));
         }
         if (conds.Count > 0) sql += " WHERE " + string.Join(" AND ", conds);
         sql += " ORDER BY pinned DESC, created_at DESC, id DESC LIMIT $limit;";

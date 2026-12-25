@@ -13,6 +13,10 @@ Console.WriteLine("==================== 图片 ====================");
 failed += ImageHarness.Run();
 
 Console.WriteLine();
+Console.WriteLine("==================== 搜索 ====================");
+failed += SearchHarness.Run();
+
+Console.WriteLine();
 Console.WriteLine(failed == 0
     ? "全部测试通过 ✅"
     : $"共 {failed} 项失败 ❌");

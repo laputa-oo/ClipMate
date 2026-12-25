@@ -66,9 +66,20 @@ public sealed class AppConfig
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    /// <summary>数据目录 %LOCALAPPDATA%\ClipMate（配置、数据库、诊断日志都在这里）。</summary>
-    public static string DataDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipMate");
+    /// <summary>
+    /// 数据目录 %LOCALAPPDATA%\ClipMate（配置、数据库、诊断日志都在这里）。
+    /// 设置环境变量 CLIPMATE_DATA_DIR 可重定向数据目录（供隔离测试/诊断使用，不影响正常用户）。
+    /// </summary>
+    public static string DataDirectory
+    {
+        get
+        {
+            var custom = Environment.GetEnvironmentVariable("CLIPMATE_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(custom)) return custom;
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipMate");
+        }
+    }
 
     private static string ConfigDir => DataDirectory;
 

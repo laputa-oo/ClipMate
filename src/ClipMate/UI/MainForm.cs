@@ -5,8 +5,8 @@ namespace ClipMate.UI;
 /// <summary>
 /// 主窗口：
 /// 左侧 = 分组树（单击即进入，解决 Ditto 双击的痛点）
-/// 右侧 = 条目列表（搜索框 + 双击粘贴）
-/// 底部 = 状态栏（条数 / 占用 / 分组管理按钮）
+/// 右侧 = 条目列表（双击粘贴）
+/// 底部 = 分组管理按钮 + 全局搜索框（红框位置）+ 状态栏（条数 / 占用）
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -17,10 +17,14 @@ public sealed class MainForm : Form
     private TreeView _groupTree = null!;
     private BufferedListView _entryList = null!;
     private TextBox _searchBox = null!;
+    private Button _btnClearSearch = null!;
+    private ToolTip _searchTip = null!;
+    private readonly System.Windows.Forms.Timer _searchDebounce = new() { Interval = 150 };
+    private string[] _activeKeywords = Array.Empty<string>();
     private StatusStrip _status = null!;
     private ToolStripStatusLabel _statusCount = null!;
 
-    private long _currentGroup = Core.ClipGroup.UngroupedId; // 0 = 未分组
+    private long _currentGroup = Core.ClipGroup.UngroupedId; // -1 = 未分组
     private List<Core.ClipEntry> _entries = new();
     private bool _closingToTray;
 
@@ -57,17 +61,43 @@ public sealed class MainForm : Form
         // 关闭 = 最小化到托盘
         FormClosing += OnFormClosing;
         Resize += (_, _) => { if (WindowState == FormWindowState.Minimized && _service.Config.MinimizeToTray) Hide(); };
+        Shown += (_, _) => FocusSearch();
     }
 
     private void BuildLayout()
     {
+        // 搜索框放在底部「新建分组 / 重命名 / 删除分组」右侧（与底部按钮同一行，撑满剩余宽度）
         _searchBox = new TextBox
         {
-            Dock = DockStyle.Top,
-            PlaceholderText = "搜索历史…",
-            Height = 28
+            PlaceholderText = "搜索全部历史（空格分隔多个关键词）…",
+            Font = new Font("Microsoft YaHei UI", 10F),
+            TabIndex = 0
         };
-        _searchBox.TextChanged += (_, _) => RefreshEntries();
+        _searchBox.TextChanged += (_, _) =>
+        {
+            _btnClearSearch.Enabled = _searchBox.Text.Length > 0;
+            _searchDebounce.Stop();
+            _searchDebounce.Start();
+        };
+        // WinForms 的 PlaceholderText 默认在输入框获得焦点时隐藏；这里改为聚焦时也显示，便于一眼认出底部搜索框
+        _searchBox.HandleCreated += (_, _) =>
+        {
+            const int EM_SETCUEBANNER = 0x1501;
+            SendMessageW(_searchBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "搜索全部历史（空格分隔多个关键词）…");
+        };
+        _searchBox.KeyDown += OnSearchBoxKeyDown;
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            RefreshEntries();
+        };
+
+        _searchTip = new ToolTip();
+        _searchTip.SetToolTip(_searchBox,
+            "跨全部分组即时搜索；空格分隔多个关键词（需全部命中），支持中文与英文（不区分大小写）。\n" +
+            "Enter：粘贴选中项（未选中则粘贴第一条）\n" +
+            "↓：进入列表选择\n" +
+            "Esc：清空搜索条件");
 
         _groupTree = new TreeView
         {
@@ -137,19 +167,81 @@ public sealed class MainForm : Form
         _statusCount = new ToolStripStatusLabel("0 条");
         _status.Items.Add(_statusCount);
 
-        // 分组工具栏（底部）
-        var groupBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4) };
-        var btnNewGroup = new Button { Text = "新建分组", AutoSize = true };
+        // 底部工具栏：左侧分组按钮，右侧搜索框（红框位置），一行排开
+        var bottomBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(4, 4, 8, 4)
+        };
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bottomBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var groupBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false
+        };
+        var btnMargin = new Padding(0, 0, 6, 0);
+        var btnNewGroup = new Button { Text = "新建分组", AutoSize = true, Margin = btnMargin };
         btnNewGroup.Click += (_, _) => NewGroup();
-        var btnRename = new Button { Text = "重命名", AutoSize = true };
+        var btnRename = new Button { Text = "重命名", AutoSize = true, Margin = btnMargin };
         btnRename.Click += (_, _) => RenameGroup();
-        var btnDeleteGroup = new Button { Text = "删除分组", AutoSize = true };
+        var btnDeleteGroup = new Button { Text = "删除分组", AutoSize = true, Margin = btnMargin };
         btnDeleteGroup.Click += (_, _) => DeleteCurrentGroup();
         groupBar.Controls.AddRange(new Control[] { btnNewGroup, btnRename, btnDeleteGroup });
 
+        _btnClearSearch = new Button
+        {
+            Text = "清除",
+            Width = 54,
+            Height = 28,
+            Enabled = false,
+            TabStop = false
+        };
+        _btnClearSearch.Click += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            _searchBox.Clear();
+            RefreshEntries();
+            _searchBox.Focus();
+        };
+        _searchTip.SetToolTip(_btnClearSearch, "清空搜索条件（快捷键 Esc）");
+
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 32,
+            Margin = new Padding(6, 0, 0, 0)
+        };
+        searchHost.Controls.Add(_searchBox);
+        searchHost.Controls.Add(_btnClearSearch);
+        void LayoutSearchHost()
+        {
+            var w = searchHost.ClientSize.Width;
+            var h = searchHost.ClientSize.Height;
+            var bx = Math.Max(0, w - _btnClearSearch.Width);
+            _btnClearSearch.SetBounds(bx, Math.Max(0, (h - _btnClearSearch.Height) / 2),
+                _btnClearSearch.Width, _btnClearSearch.Height);
+            _searchBox.Left = 0;
+            _searchBox.Width = Math.Max(60, bx - 8);
+            _searchBox.Top = Math.Max(0, (h - _searchBox.Height) / 2);
+        }
+        searchHost.Resize += (_, _) => LayoutSearchHost();
+        LayoutSearchHost();
+
+        bottomBar.Controls.Add(groupBar, 0, 0);
+        bottomBar.Controls.Add(searchHost, 1, 0);
+
         var rightPanel = new Panel { Dock = DockStyle.Fill };
         rightPanel.Controls.Add(_entryList);
-        rightPanel.Controls.Add(_searchBox);
 
         var leftPanel = new Panel { Dock = DockStyle.Fill };
         leftPanel.Controls.Add(_groupTree);
@@ -166,11 +258,8 @@ public sealed class MainForm : Form
         _split.Panel1.Controls.Add(leftPanel);
         _split.Panel2.Controls.Add(rightPanel);
 
-        var bottomPanel = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
-        bottomPanel.Controls.Add(groupBar);
-
         Controls.Add(_split);
-        Controls.Add(bottomPanel);
+        Controls.Add(bottomBar);
         Controls.Add(_status);
     }
 
@@ -200,8 +289,15 @@ public sealed class MainForm : Form
 
     private void RefreshEntries()
     {
+        _searchDebounce.Stop();
         var filter = _searchBox.Text;
-        _entries = _service.Storage.GetEntries(_currentGroup, filter).ToList();
+        _activeKeywords = SearchTextHelper.SplitKeywords(filter);
+        var isSearching = _activeKeywords.Length > 0;
+        _btnClearSearch.Enabled = filter.Length > 0;
+
+        // 有关键词时跨全部（含未分组）搜索；无关键词时显示当前分组全部条目（不再截断 200 条）
+        var groupFilter = isSearching ? -2L : _currentGroup;
+        _entries = _service.Storage.GetEntries(groupFilter, filter).ToList();
         var groups = _service.Storage.GetGroups().ToDictionary(g => g.Id, g => g.Name);
 
         // 列表已换，旧缩略图缓存与映射一并作废，避免内存堆积和串行
@@ -215,7 +311,10 @@ public sealed class MainForm : Form
             var groupName = e.GroupId == Core.ClipGroup.UngroupedId
                 ? "未分组"
                 : (groups.TryGetValue(e.GroupId, out var n) ? n : "未分组");
-            var lvi = new ListViewItem(e.Preview)
+            var displayText = isSearching
+                ? SearchTextHelper.BuildDisplayText(e.Content, e.Preview, _activeKeywords)
+                : e.Preview;
+            var lvi = new ListViewItem(displayText)
             {
                 Tag = e.Id
             };
@@ -227,7 +326,57 @@ public sealed class MainForm : Form
             _entryList.Items.Add(lvi);
         }
         _entryList.EndUpdate();
+
+        // 搜索时默认选中第一条（不抢输入框焦点），方便直接按 Enter 粘贴
+        if (isSearching && _entryList.Items.Count > 0)
+        {
+            _entryList.Items[0].Selected = true;
+            _entryList.Items[0].Focused = true;
+        }
         RefreshStats();
+    }
+
+    private void OnSearchBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        switch (e.KeyCode)
+        {
+            case Keys.Escape:
+                _searchDebounce.Stop();
+                _searchBox.Clear();
+                RefreshEntries();
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                break;
+            case Keys.Down:
+                if (_entryList.Items.Count > 0)
+                {
+                    if (_entryList.SelectedIndices.Count == 0)
+                        _entryList.Items[0].Selected = true;
+                    _entryList.Items[_entryList.SelectedIndices[0]].EnsureVisible();
+                    _entryList.Focus();
+                }
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                break;
+            case Keys.Enter:
+                if (_entryList.Items.Count > 0)
+                {
+                    if (_entryList.SelectedItems.Count == 0)
+                        _entryList.Items[0].Selected = true;
+                    PasteSelected();
+                }
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                break;
+        }
+    }
+
+    /// <summary>把焦点放到搜索框并全选已有文字，便于唤出后直接输入新关键词。</summary>
+    public void FocusSearch()
+    {
+        if (IsDisposed || !_searchBox.IsHandleCreated) return;
+        _searchBox.Focus();
+        _searchBox.SelectAll();
     }
 
     /// <summary>只保留当前列表里还存在的 id 的缩略图，其余释放。</summary>
@@ -321,23 +470,84 @@ public sealed class MainForm : Form
             var textRect = new Rectangle(
                 left, e.Bounds.Top,
                 Math.Max(0, e.Bounds.Right - left - 2), e.Bounds.Height);
-            TextRenderer.DrawText(e.Graphics, entry.Preview, _entryList.Font, textRect, fore,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            DrawCellText(e.Graphics, e.SubItem?.Text ?? entry.Preview, textRect, fore);
         }
         else
         {
             var rect = new Rectangle(
                 e.Bounds.Left + 3, e.Bounds.Top,
                 Math.Max(0, e.Bounds.Width - 6), e.Bounds.Height);
-            TextRenderer.DrawText(e.Graphics, e.SubItem?.Text ?? string.Empty, _entryList.Font, rect, fore,
+            DrawCellText(e.Graphics, e.SubItem?.Text ?? string.Empty, rect, fore);
+        }
+    }
+
+    /// <summary>绘制单元格文字；搜索时在命中的关键词下方垫浅琥珀色高亮（贴合文字高度），超长裁剪并补省略号。</summary>
+    private void DrawCellText(Graphics g, string text, Rectangle rect, Color fore)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+
+        if (_activeKeywords.Length == 0)
+        {
+            TextRenderer.DrawText(g, text, _entryList.Font, rect, fore,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            return;
+        }
+
+        var segments = SearchTextHelper.SplitByKeywords(text, _activeKeywords);
+        var measureFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        var drawFlags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix
+            | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
+
+        // 测量宽度上限取有界值（几千像素足够判断可见截断），避免 GDI 超大矩形坐标溢出
+        var maxSize = new Size(Math.Max(4000, rect.Width * 6), Math.Max(64, rect.Height));
+
+        // 用「前缀累计宽度」求每段起点（NoPadding 无左右内边距），不逐段累加，避免段间误差累积
+        var xs = new int[segments.Count + 1];
+        xs[0] = rect.Left;
+        var prefix = "";
+        for (int i = 0; i < segments.Count; i++)
+        {
+            prefix += segments[i].Text;
+            xs[i + 1] = rect.Left + TextRenderer.MeasureText(prefix, _entryList.Font, maxSize, measureFlags).Width;
+        }
+
+        var th = TextRenderer.MeasureText("中Ag", _entryList.Font, maxSize, measureFlags).Height;
+        var hy = rect.Top + Math.Max(0, (rect.Height - th) / 2) - 1;
+        var hh = th + 2;
+        var right = rect.Right;
+
+        // 每段严格在自身可见矩形内绘制，并加 EndEllipsis：GDI 保证既不越界也不会污染后续列，无需 SetClip
+        for (int i = 0; i < segments.Count; i++)
+        {
+            var x = xs[i];
+            if (x >= right) break;
+            var (segText, hit) = segments[i];
+            var segEnd = Math.Min(xs[i + 1], right);
+            var w = Math.Max(1, segEnd - x);
+            if (hit)
+            {
+                using var bg = new SolidBrush(Color.FromArgb(255, 226, 105));
+                g.FillRectangle(bg, x, hy, w, hh);
+            }
+            // EndEllipsis 保证文字只画在矩形内；多给 12px 余量避免单段测量的像素舍入差误触发中间省略号
+            var drawW = Math.Max(1, Math.Min(right - x, xs[i + 1] - x + 12));
+            TextRenderer.DrawText(g, segText, _entryList.Font,
+                new Rectangle(x, rect.Top, drawW, rect.Height),
+                hit ? Color.Black : fore, drawFlags);
         }
     }
 
     private void RefreshStats()
     {
         var (count, bytes) = _service.Storage.GetStats();
-        _statusCount.Text = $"{count} 条 · {FormatBytes(bytes)}";
+        if (_activeKeywords.Length > 0)
+        {
+            _statusCount.Text = $"找到 {_entries.Count} 条匹配 · 全部共 {count} 条 · {FormatBytes(bytes)}";
+        }
+        else
+        {
+            _statusCount.Text = $"{count} 条 · {FormatBytes(bytes)}";
+        }
     }
 
     private static string FormatBytes(long b) => b switch
@@ -470,6 +680,9 @@ public sealed class MainForm : Form
         _traySettings = settingsItem;
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_service.Config.MinimizeToTray && !_closingToTray && e.CloseReason == CloseReason.UserClosing)
@@ -484,6 +697,9 @@ public sealed class MainForm : Form
         // 真正要退出时记录原因，便于日后排查"程序怎么没了"
         Core.ClipDiag.Log($"ui: FormClosing 真正退出 reason={e.CloseReason}");
 
+        _searchDebounce.Stop();
+        _searchDebounce.Dispose();
+        _searchTip.Dispose();
         _hotkey.Dispose();
 
         foreach (var img in _thumbCache.Values)
@@ -517,7 +733,7 @@ public sealed class MainForm : Form
         if (HotkeyManager.IsHotkeyMessage(m.Msg))
         {
             if (Visible) Hide();
-            else { Show(); WindowState = FormWindowState.Normal; Activate(); }
+            else { Show(); WindowState = FormWindowState.Normal; Activate(); FocusSearch(); }
         }
         base.WndProc(ref m);
     }

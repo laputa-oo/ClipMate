@@ -4,7 +4,7 @@
 ; ============================================================
 
 #define MyAppName "ClipMate"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "ClipMate"
 #define MyAppExeName "ClipMate.exe"
 
